@@ -3,10 +3,11 @@
 
 检查项：
   1. 正文条目数 / 速查表行数 / P0 数 / 表-文差集 —— 与 checks/expected.json 比对
-  2. 行数上限（速查卡、个人卡、提炼版）
-  3. Markdown 相对链接是否指向真实文件
-  4. 编码：UTF-8 无 BOM
-  5. 敏感串：本机用户路径 / 邮箱 / 私网 IP / 64 位哈希
+  2. 编号顺序：正文与速查表均须按 (章字母, 序号) 严格递增（D-08）
+  3. 行数上限（速查卡、个人卡、提炼版）
+  4. Markdown 相对链接是否指向真实文件
+  5. 编码：UTF-8 无 BOM
+  6. 敏感串：本机用户路径 / 邮箱 / 私网 IP / 64 位哈希
 
 用法（仓库根目录）：
   python checks/check_docs.py
@@ -27,7 +28,10 @@ sys.stdout.reconfigure(encoding="utf-8")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HANDBOOK = os.path.join(ROOT, "AI编程建议清单与准则手册.md")
 EXPECT_PATH = os.path.join(ROOT, "checks", "expected.json")
-SKIP_DIRS = {".git", "out", "archive", "dist", "__pycache__", "对话", "脱敏前原稿-20261112-1049", "脱敏前原稿-20261112-1111"}
+# 主体仓比公开镜像多出的排除项：第三方源码、本机专用、嵌套镜像、工具记忆、项目实例
+# （05-项目落地/<项目>/ 按设计含本机路径，属私有件，不做路径卫生检查）
+SKIP_DIRS = {".git", "out", "archive", "dist", "__pycache__", "对话", "脱敏前原稿-20261112-1049", "脱敏前原稿-20261112-1111",
+             "_extern", "99-本机专用", "ai-coding-guide", ".workbuddy", "05-项目落地"}
 
 FAIL, WARN = [], []
 
@@ -72,7 +76,29 @@ def check_counts(expected):
     if sorted(set(rows) - set(entries)):
         FAIL.append(f"表内出现正文没有的条目：{sorted(set(rows) - set(entries))}")
 
+    # 顺序校验（D-08）：只数条数抓不到「插入时选了就近行」导致的错位。
+    # 判据是「按 (章字母, 序号) 严格递增」，正文与速查表各查一遍，报出第一处倒置。
+    for label, seq in (("正文", entries), ("速查表", rows)):
+        bad = _first_disorder(seq)
+        if bad:
+            i, prev, cur = bad
+            FAIL.append(f"{label}顺序错乱：第 {i + 1} 条 {cur} 排在 {prev} 之后（应按编号递增）")
+
     return len(entries), len(rows), len(p0), missing
+
+
+def _sort_key(code):
+    """A1 → (0, 1)；章字母按 A–N 的字典序即正确章序。"""
+    return (code[0], int(code[1:]))
+
+
+def _first_disorder(seq):
+    """返回第一处倒置 (位置, 前一条, 当前条)；完全有序返回 None。"""
+    keys = [_sort_key(x) for x in seq]
+    for i in range(1, len(keys)):
+        if keys[i] < keys[i - 1]:
+            return i, seq[i - 1], seq[i]
+    return None
 
 
 def check_caps(expected):
@@ -84,6 +110,28 @@ def check_caps(expected):
         n = len(read(path).splitlines())
         if n > cap:
             FAIL.append(f"{name} 已 {n} 行，超上限 {cap}")
+
+
+def check_page_caps(expected):
+    """窄屏页数上限：等效行数 = 实际行数 + 宽行数（>42 字符的行在窄屏会折行）。
+
+    为什么不能只卡行数（2026-11-30 加）：
+    `caps` 只数行，把三条要点塞进一行同样能过——但手机上那行会折成三行，
+    页数照涨。**只卡行数 = 只卡了排版的一半。**
+    """
+    for name, spec in (expected.get("page_caps") or {}).items():
+        path = os.path.join(ROOT, name)
+        if not os.path.exists(path):
+            FAIL.append(f"页数检查找不到文件：{name}")
+            continue
+        lines = read(path).splitlines()
+        wide = sum(1 for l in lines if len(l) > 42)
+        eff = len(lines) + wide
+        cap = spec["max_eff"]
+        per = spec.get("per_page", 30)
+        if eff > cap:
+            FAIL.append(f"{name} 等效 {eff} 行（实际 {len(lines)} + 折行 {wide}）"
+                        f"，超 {spec.get('说明','')[:0]}上限 {cap}（约 {cap/per:.0f} 页）")
 
 
 def check_links():
@@ -113,6 +161,8 @@ def check_encoding_and_hygiene():
         for name in files:
             if not name.endswith((".md", ".sh", ".tsv", ".txt")):
                 continue
+            if name.startswith("rollback-"):
+                continue  # 本机生成的还原脚本，天然含绝对路径
             path = os.path.join(base, name)
             raw = open(path, "rb").read()
             if raw.startswith(b"\xef\xbb\xbf"):
@@ -152,6 +202,7 @@ def main():
 
     entries, rows, p0, missing = check_counts(expected)
     check_caps(expected)
+    check_page_caps(expected)
     check_links()
     check_encoding_and_hygiene()
 
